@@ -4,8 +4,7 @@ An interactive page that shows how DBSCAN is trained, used to score new points, 
 
 ![Two curved clusters part way through training, with the steps of the algorithm listed beside the plot](screenshot.png)
 
-<!-- After turning on GitHub Pages, replace this comment with a link to the live page:
-**[Open the live page](https://alinemsm.github.io/dbscan-lab/)** -->
+**[Open the live page](https://alinemsm.github.io/dbscan-lab/)**
 
 ## What it covers
 
@@ -22,7 +21,7 @@ There are five simulated datasets: two moons, round blobs, a ring around a blob,
 
 ## Run it
 
-Download the repository and open `index.html` in a browser.
+Use the [live page](https://alinemsm.github.io/dbscan-lab/), or download the repository and open `index.html` in a browser.
 
 ## Things to try
 
