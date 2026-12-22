@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DBSCAN training and scoring lab</title>
+<meta name="claude:search" content="Interactive explainer of how DBSCAN clustering trains and how it is scored. Step through the fit, drop new points on a scatter plot to score them, compare quality metrics against k-means, and tune eps with a k-distance plot, and split the data in half to measure Tibshirani and Walther's prediction strength. Click a point to see SHAP values from a classifier trained on the cluster labels. Scatter plots on an ice blue ground with pink accents. Also: unsupervised learning demo, density clustering visualiser, silhouette, DBCV.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600&family=Inter:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#dff1f7,#06222e);--alt:light-dark(#fff,#0a2d3b);--plot:light-dark(#fff,#0d3342);--plot2:light-dark(#eef8fb,#06222e);--ink:light-dark(#06222e,#e8f5f9);--mute:light-dark(#3f5b67,#a5c0ca);--line:light-dark(#b5d3dd,#2a5262);--hot:light-dark(#d9095b,#ff5c9a);--s0:light-dark(#8fc0f5,#1b64be);--s1:light-dark(#0e3d7e,#d6e9fe);--grey:light-dark(#8399a2,#7d99a4);
+--c0:light-dark(#257de0,#338ced);--c1:light-dark(#f47230,#e76624);--c2:light-dark(#00b894,#00a888);--c3:light-dark(#f2a600,#d28e05);--c4:light-dark(#ee7fac,#e24d8b);--c5:light-dark(#008a17,#0aac23);--c6:light-dark(#6a4ce2,#9887ef);--c7:light-dark(#ec4647,#eb6263)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}html{scroll-padding-top:110px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:500;line-height:1.08;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,4.4vw,46px)}h2{font-size:clamp(26px,3.4vw,38px)}h3{font-size:19px;line-height:1.25}
+p{margin:0;max-width:68ch}code{font-size:.92em}
+.band{padding:clamp(28px,4vw,56px) max(4vw,16px)}.band>*{max-width:1240px;margin-inline:auto}.alt{background:var(--alt)}.alt canvas{background:var(--plot2)}
+.sub{color:var(--mute);margin-top:10px}.head{margin-bottom:22px}.note{color:var(--mute);font-size:14px}
+canvas{display:block;width:100%;background:var(--plot);border-radius:6px;touch-action:pan-y}
+button,select{font:500 15px Inter,sans-serif;color:var(--ink);background:transparent;border:1.5px solid var(--ink);border-radius:6px;min-height:44px;padding:0 14px;cursor:pointer}
+select{font-size:16px;background:var(--plot);width:100%}button:hover{background:var(--ink);color:var(--bg)}button:disabled{opacity:.4;pointer-events:none}
+button.on,button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+input[type=range]{width:100%;height:28px;accent-color:var(--hot);margin:0;cursor:pointer}
+.row{display:flex;flex-wrap:wrap;gap:8px}
+.two{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:clamp(18px,3vw,40px);align-items:start}
+@media(max-width:780px){.two{grid-template-columns:minmax(0,1fr)}}
+#tip{position:fixed;z-index:9;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;line-height:1.4;padding:6px 10px;border-radius:5px;max-width:230px;display:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<header class="band" style="padding-bottom:12px">
+<h1>How DBSCAN trains and gets scored</h1>
+<p class="sub">Every chart uses the same data, <code>eps</code> and <code>min_samples</code>. Change them here and everything refits. The data is simulated, so the true groups are known.</p>
+</header>
+
+<style>
+#bar{position:relative;z-index:5;background:var(--bg);padding:12px max(4vw,16px)}
+#bar>div{max-width:1240px;margin:auto;display:grid;grid-template-columns:1.2fr 1.5fr 1.5fr auto;gap:10px 26px;align-items:end}
+#bar label{display:block;font-size:14px;font-weight:500}#bar output{float:right;font:600 18px/1.2 "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums}
+#hint{padding-block:4px 18px}
+@media(min-width:901px){#bar{position:sticky;top:0;border-bottom:1px solid var(--line)}}
+@media(max-width:780px){#bar>div{grid-template-columns:1fr 1fr}#bar .row button{flex:1}}
+@media(max-width:480px){#bar .row button{padding:0 8px}#bar>div{gap:10px 16px}}
+</style>
+<div id="bar"><div>
+<label>Data<select id="ds"></select></label>
+<label for="eps">eps, neighbourhood radius <output id="epsO"></output><input type="range" id="eps" min="0.1" max="2" step="0.01"></label>
+<label for="ms">min_samples <output id="msO"></output><input type="range" id="ms" min="2" max="20" step="1"></label>
+<div class="row"><button id="seed">New sample</button><button id="reset">Reset</button></div>
+</div></div>
+
+<style>
+#fit{padding-top:8px}
+#phases{list-style:none;margin:0 0 16px;padding:0;border-top:1.5px solid var(--ink)}
+#phases button{display:grid;grid-template-columns:1fr auto;gap:0 12px;width:100%;text-align:left;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:9px 0;align-items:baseline}
+#phases button:hover{background:none;color:var(--hot)}#phases b{font:600 24px/1 "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums}
+#phases i{grid-column:1/-1;height:4px;background:var(--line);margin-top:7px;border-radius:2px;overflow:hidden}#phases i::before{content:"";display:block;height:100%;width:var(--p,0%);background:var(--hot)}
+#say{min-height:5.6em;margin:12px 0}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;margin-top:10px;color:var(--mute)}.key svg{width:16px;height:16px;vertical-align:-3px;margin-right:5px}
+</style>
+<section class="band" id="fit">
+<p id="hint"></p>
+<div class="two">
+<div><canvas id="cFit" role="img" aria-label="Scatter plot of the data as DBSCAN processes it"></canvas>
+<div class="key"><span><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="var(--ink)"/></svg>Core</span><span><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5" fill="none" stroke="var(--ink)" stroke-width="2"/></svg>Border</span><span><svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8" stroke="var(--grey)" stroke-width="2"/></svg>Noise</span><span><svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="4.5" fill="none" stroke="var(--grey)" stroke-width="2"/></svg>Not core, undecided</span><span>Numbers are cluster IDs. Hover or tap a point to see its neighbourhood.</span></div></div>
+<div>
+<h2>Training: link dense points</h2>
+<p id="say" aria-live="off"></p>
+<ol id="phases"></ol>
+<label for="step" class="note">Position in the run</label>
+<input type="range" id="step" min="0" step="1">
+<div class="row" style="margin-top:8px"><button id="play">Play</button><button id="back">Back</button><button id="next">Step</button><button id="end">Finish</button></div>
+</div></div>
+</section>
+
+<style>
+table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 10px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}th{font-weight:600;border-bottom:1.5px solid var(--ink)}
+.sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+#views{margin:18px 0 12px}#sayS{margin-bottom:16px}
+@media(max-width:480px){table{font-size:13px}th,td{padding-right:6px}}
+</style>
+<section class="band alt" id="score">
+<div class="head"><h2>Scoring: compare new points with stored core points</h2>
+<p class="sub">DBSCAN has no <code>predict</code>, so you choose the rule. The shading shows how each rule would label any new point. Click the plot to add one.</p></div>
+<div class="two">
+<div><canvas id="cScore" role="img" aria-label="Scatter plot with new points. Click to add a point." style="cursor:crosshair"></canvas>
+<div class="row" style="margin-top:12px"><button id="addR">Add random point</button><button id="bridge">Add a bridge</button><button id="undo">Undo</button><button id="clear">Clear</button></div></div>
+<div>
+<h3>Rule for new points</h3>
+<div class="row" id="views" role="group" aria-label="Scoring rule"></div>
+<p id="sayS"></p>
+<table><thead><tr><th>New point</th><th>To nearest core</th><th>Frozen</th><th>1-NN</th><th>Refit</th></tr></thead><tbody id="tb"></tbody></table>
+</div></div>
+</section>
+
+<style>
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(12px,2.4vw,32px)}.pair h3{display:flex;justify-content:space-between;gap:10px;align-items:baseline;margin-bottom:8px;min-height:32px}
+.pair label{font:500 14px Inter,sans-serif;display:flex;gap:8px;align-items:center;white-space:nowrap}.pair label input{width:110px}
+#verdict{font:500 clamp(19px,2.3vw,25px)/1.3 "Space Grotesk",sans-serif;margin:26px auto 14px;max-width:1240px}
+.m{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.35fr);gap:6px 28px;padding:14px 0;border-top:1px solid var(--line);align-items:center}
+.m p{font-size:14px;color:var(--mute)}.m strong{display:block;font-size:16px;color:var(--ink);font-weight:600}
+.b{display:grid;grid-template-columns:74px 1fr 50px;gap:10px;align-items:center;font-size:14px;line-height:26px}.b>span:last-child{text-align:right;font-weight:600;font-variant-numeric:tabular-nums}
+.t{position:relative;height:12px;background:linear-gradient(var(--ink),var(--ink)) 50% 0/1.5px 100% no-repeat,color-mix(in srgb,var(--line) 45%,transparent)}.t i{position:absolute;top:0;bottom:0;border-radius:2px}
+@media(max-width:640px){.m{grid-template-columns:minmax(0,1fr)}.pair h3{display:block;min-height:54px}.pair h3 .note{display:block}.pair label input{width:80px}}
+</style>
+<section class="band" id="quality">
+<div class="head"><h2>Quality: the metric can favour the wrong model</h2>
+<p class="sub">The same data clustered by DBSCAN and by k-means, then scored five ways. Higher is better and 1 is the maximum. The lowest possible value is −1, or −0.5 for ARI and stability.</p></div>
+<div class="pair"><div><h3>DBSCAN<span class="note" id="nz"></span></h3><canvas id="cDb" role="img" aria-label="DBSCAN clusters"></canvas></div>
+<div><h3>K-means <label for="k">k = <output id="kO"></output><input type="range" id="k" min="2" max="8" step="1"></label></h3><canvas id="cKm" role="img" aria-label="K-means clusters"></canvas></div></div>
+<p id="verdict"></p>
+<div id="metrics"></div>
+</section>
+
+<style>
+#tune .two{grid-template-columns:repeat(2,minmax(0,1fr))}@media(max-width:780px){#tune .two{grid-template-columns:minmax(0,1fr)}}
+#tune h3{margin-bottom:4px}#tune canvas{margin:12px 0}#tune .note{min-height:3.1em}
+</style>
+<section class="band alt" id="tune">
+<div class="head"><h2>Tuning: read eps off the distances</h2>
+<p class="sub">Set <code>min_samples</code> first, then look for an <code>eps</code> near the elbow that also sits on a flat stretch of the sweep. Click either chart to set <code>eps</code>.</p></div>
+<div class="two">
+<div><h3>Sorted distance to the <span style="white-space:nowrap">k-th</span> nearest point</h3><p class="note" id="kdT"></p><canvas id="cKd" role="img" aria-label="Sorted k-distance curve with the current eps" style="cursor:pointer"></canvas>
+<button id="elbow">Use the elbow</button></div>
+<div><h3>What each eps would give</h3><p class="note" id="swT"></p><canvas id="cN" role="img" aria-label="Number of clusters by eps" style="cursor:pointer"></canvas><canvas id="cZ" role="img" aria-label="Noise share by eps" style="cursor:pointer"></canvas></div>
+</div>
+</section>
+
+<style>
+.tri{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:clamp(12px,2vw,26px);margin-top:20px!important}.tri h3{margin-bottom:2px}.tri .note{min-height:3.1em;margin-bottom:8px}
+#split .bar{align-items:center;gap:8px 8px}#split .gap{width:12px}
+#res{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.9fr);gap:18px clamp(20px,4vw,56px);margin-block:26px 34px!important;align-items:start}
+#big{font:600 clamp(60px,8vw,96px)/1 "Space Grotesk",sans-serif;font-variant-numeric:tabular-nums;display:block}
+#split .t{background:color-mix(in srgb,var(--line) 45%,transparent)}#split .b{grid-template-columns:92px 1fr 50px}
+#split .low{color:var(--hot);font-weight:600}
+#split .two{grid-template-columns:repeat(2,minmax(0,1fr))}#split .two .note{min-height:4.6em}#split .two canvas{margin-top:10px}
+@media(max-width:780px){.tri,#res,#split .two{grid-template-columns:minmax(0,1fr)}.tri .note,#split .two .note{min-height:0}}
+</style>
+<section class="band" id="split">
+<div class="head"><h2>Prediction strength: does the other half agree?</h2>
+<p class="sub">Tibshirani and Walther's method (2005). Split the data in half, cluster each half on its own, then check whether A's clusters predict which points B puts together.</p></div>
+<div class="row bar" role="group" aria-label="Clustering method"><button id="mD" aria-pressed="true">DBSCAN</button><button id="mK" aria-pressed="false">K-means</button><span class="gap"></span><button id="resplit">New split</button></div>
+<div class="tri">
+<div><h3>Cluster half A</h3><p class="note" id="pA"></p><canvas id="cA" role="img" aria-label="Half A with its own clusters"></canvas></div>
+<div><h3>Cluster half B separately</h3><p class="note" id="pB"></p><canvas id="cB" role="img" aria-label="Half B with its own clusters"></canvas></div>
+<div><h3>Label B using A's rule</h3><p class="note" id="pP"></p><canvas id="cP" role="img" aria-label="Half B labelled by the clusters of half A"></canvas></div>
+</div>
+<div id="res"><div><b id="big"></b><p><strong>Prediction strength for this split</strong></p><p class="note" id="bigT"></p></div>
+<div><h3>Pairs in each B cluster that A's rule also keeps together</h3><p class="note" style="margin:4px 0 10px">The score is the lowest bar, so one unreliable cluster is enough to fail.</p><div id="pcs"></div></div></div>
+<div class="two">
+<div><h3>K-means: choose the largest k above 0.8</h3><p class="note" id="skT"></p><canvas id="cSk" role="img" aria-label="Prediction strength by k for k-means" style="cursor:pointer"></canvas></div>
+<div><h3>DBSCAN: the same test across eps</h3><p class="note" id="seT"></p><canvas id="cSe" role="img" aria-label="Prediction strength by eps for DBSCAN" style="cursor:pointer"></canvas></div>
+</div>
+<p class="note" style="margin-top:14px">Both curves average 10 random splits, scored in both directions. The original method was written for a chosen number of clusters and nearest centroids. The DBSCAN version here is an adaptation: it assigns points with the frozen rule, uses about half of <code>min_samples</code> because each half has half the density, and counts any pair with a noise point as not kept together.</p>
+</section>
+
+<style>
+#shap .ctl{align-items:end;margin-bottom:14px}#shap .ctl label{font-size:14px;font-weight:500;flex:0 1 190px}#shap canvas{cursor:pointer}
+#wf{margin:14px 0 26px}#shap .b{grid-template-columns:minmax(0,132px) 1fr 52px}#shap .t{background:color-mix(in srgb,var(--line) 45%,transparent)}
+#wf .b{border-bottom:1px solid var(--line);padding:5px 0;line-height:1.35}#wf .b:last-child{border:0;font-weight:600}#wf .t{height:16px}#sayX{margin-top:8px}
+#dst{display:flex;height:34px;gap:2px;margin:10px 0 8px;border-radius:4px;overflow:hidden;font-size:14px;font-weight:600}#dst span{display:grid;place-items:center;white-space:nowrap;overflow:hidden}
+#dst[hidden]{display:none}#dst .x{background:var(--ink);color:var(--bg)}#dst .y{background:var(--line);color:var(--ink)}
+#shap .low2{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:clamp(18px,3vw,40px);margin-top:36px!important;align-items:start}#shap .low2 .note{margin-bottom:10px}
+.ramp{display:inline-block;width:84px;height:10px;border-radius:5px;background:linear-gradient(90deg,var(--s0),var(--s1));margin:0 6px;vertical-align:-1px}
+@media(max-width:780px){#shap .low2{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band alt" id="shap">
+<div class="head"><h2>Explaining: SHAP needs a function, so train one</h2>
+<p class="sub">DBSCAN outputs labels, not a prediction SHAP can explain. Here a random forest learns those labels, and SHAP splits its predicted probability between the two features. Click anywhere to explain that position.</p></div>
+<div class="two">
+<div><canvas id="cX" role="img" aria-label="Scatter plot shaded by the classifier's probability for the chosen cluster. Click to explain a position."></canvas>
+<p class="note" style="margin-top:10px;max-width:none">Stronger shading means the forest is more confident in the chosen group. The pink lines run from the explained position to its nearest core point, split into horizontal and vertical distance.</p></div>
+<div>
+<div class="row ctl"><label for="xc">Explain probability of<select id="xc"></select></label><button id="xN">Next noise point</button></div>
+<h3>SHAP values for this position</h3><p id="sayX"></p><div id="wf"></div>
+<h3>Why it is or isn't noise</h3><p class="note" id="dT" style="margin-top:4px"></p><div id="dst"></div><p class="note" id="dN">Share of the squared distance to the nearest core point. This is exact and needs no SHAP.</p>
+</div></div>
+<div class="low2">
+<div><h3>SHAP values for every data point</h3><p class="note" id="beT"></p><canvas id="cBe" role="img" aria-label="SHAP values of all points for both features"></canvas>
+<p class="note" style="margin-top:8px">Colour is the feature's own value: low<span class="ramp"></span>high. Click a dot to explain it.</p></div>
+<div><h3>Check first: does the forest copy DBSCAN?</h3><p class="note" id="fiT"></p><div id="fi"></div></div>
+</div>
+<p class="note" style="margin-top:22px">The forest has 50 trees and weights each group equally, however small. SHAP values are exact, using all the data as background. They describe the forest, not DBSCAN itself, and they show what separates the clusters, not whether the clusters are real. With correlated features, how the credit is shared can be partly arbitrary.</p>
+</section>
+<div id="tip" role="status"></div>
+
+<script id="algo">
+const A={};{
+const rng=s=>()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};
+A.rng=rng;
+A.sets={
+moons:{name:'Two moons',eps:.5,ms:7,k:2,hint:'Two curved groups plus scattered noise. K-means cuts straight across them.'},
+blobs:{name:'Three round blobs',eps:.5,ms:7,k:3,hint:'Compact, round groups plus noise. Both methods do well, so the metrics mostly agree.'},
+rings:{name:'Ring around a blob',eps:.65,ms:6,k:2,hint:'One group encloses the other. Both have the same centre, which defeats any centroid method.'},
+density:{name:'Uneven density',eps:.35,ms:7,k:3,hint:'Two tight groups and one loose group. An eps wide enough for the loose group merges the tight ones. This is the case for HDBSCAN.'},
+uniform:{name:'No structure',eps:.55,ms:7,k:3,hint:'Uniform random points. There is nothing to find, yet every method still returns an answer.'}};
+A.make=(id,seed)=>{const r=rng(seed*7919+13),g=()=>Math.sqrt(-2*Math.log(1-r()))*Math.cos(6.283185*r()),P=[];
+const add=(x,y,c)=>{if(x>.15&&x<9.85&&y>.15&&y<5.85)P.push([x,y,c])},blob=(n,x,y,s,c)=>{for(let i=0;i<n;i++)add(x+g()*s,y+g()*s,c)},noise=n=>{for(let i=0;i<n;i++)add(.2+r()*9.6,.2+r()*5.6,-1)};
+if(id=='moons'){for(let i=0;i<115;i++){let t=Math.PI*r();add(3.8+2.4*Math.cos(t)+g()*.16,2.4+2.4*Math.sin(t)+g()*.16,0);t=Math.PI*r();add(6.2-2.4*Math.cos(t)+g()*.16,3.6-2.4*Math.sin(t)+g()*.16,1)}noise(22)}
+if(id=='blobs'){blob(75,2.3,1.8,.48,0);blob(75,5.1,4.3,.5,1);blob(75,7.8,1.9,.48,2);noise(26)}
+if(id=='rings'){for(let i=0;i<165;i++){const t=6.283185*r();add(5+2.45*Math.cos(t)+g()*.12,3+2.45*Math.sin(t)+g()*.12,0)}blob(75,5,3,.38,1);noise(14)}
+if(id=='density'){blob(85,1.9,3.8,.16,0);blob(85,2.7,3.2,.16,1);blob(80,7,3,1,2);noise(6)}
+if(id=='uniform')noise(240);
+for(let i=P.length-1;i>0;i--){const j=r()*(i+1)|0;[P[i],P[j]]=[P[j],P[i]]}
+return{X:P.map(p=>[p[0],p[1]]),y:P.map(p=>p[2])}};
+A.dist=X=>{const n=X.length,D=new Float64Array(n*n);for(let i=0;i<n;i++)for(let j=0;j<i;j++)D[i*n+j]=D[j*n+i]=Math.hypot(X[i][0]-X[j][0],X[i][1]-X[j][1]);return D};
+// Same labels as scikit-learn: clusters numbered by first core point in row order; a border point goes to the first cluster that reaches it.
+A.dbscan=(D,N,eps,ms,ids)=>{ids=ids||Array.from({length:N},(_,i)=>i);const n=ids.length,cnt=new Int32Array(n),lab=new Int32Array(n).fill(-1),link=[],near=(a,b)=>D[ids[a]*N+ids[b]]<=eps;
+for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(near(i,j))cnt[i]++;
+const core=Array.from(cnt,c=>c>=ms);let c=0;
+for(let i=0;i<n;i++)if(core[i]&&lab[i]<0){lab[i]=c;const q=[i];link.push([i,c,-1]);for(let h=0;h<q.length;h++)for(let j=0;j<n;j++)if(core[j]&&lab[j]<0&&near(q[h],j)){lab[j]=c;q.push(j);link.push([j,c,q[h]])}c++}
+const bord=[],out=[];for(let i=0;i<n;i++)if(!core[i]){let b=-1;for(let j=0;j<n;j++)if(core[j]&&near(i,j)&&(b<0||lab[j]<lab[b]))b=j;if(b<0)out.push(i);else bord.push([i,lab[b],b])}
+for(const[i,l]of bord)lab[i]=l;
+return{lab,core,cnt,k:c,link,bord,out}};
+A.kmeans=(X,k,seed,ids,T=20)=>{ids=ids||X.map((_,i)=>i);const r=rng(seed+99),n=ids.length,d2=(p,c)=>(p[0]-c[0])**2+(p[1]-c[1])**2;let best=null;
+for(let t=0;t<T;t++){const C=[X[ids[r()*n|0]].slice()];while(C.length<k){const w=ids.map(i=>Math.min(...C.map(c=>d2(X[i],c))));let u=r()*w.reduce((a,b)=>a+b,0),j=0;while(j<n-1&&(u-=w[j])>0)j++;C.push(X[ids[j]].slice())}
+let lab,sse;for(let it=0;it<60;it++){sse=0;const S=C.map(()=>[0,0,0]);const nl=ids.map(i=>{let b=0,m=1e9;C.forEach((c,q)=>{const d=d2(X[i],c);if(d<m){m=d;b=q}});sse+=m;S[b][0]+=X[i][0];S[b][1]+=X[i][1];S[b][2]++;return b});
+if(lab&&nl.every((v,q)=>v==lab[q]))break;lab=nl;S.forEach((s,q)=>{if(s[2])C[q]=[s[0]/s[2],s[1]/s[2]]})}
+if(!best||sse<best.sse)best={lab,sse,C}}return best};
+A.sil=(D,N,lab,drop)=>{const I=[];for(let i=0;i<N;i++)if(!drop||lab[i]>=0)I.push(i);const g={};for(const i of I)(g[lab[i]]=g[lab[i]]||[]).push(i);const K=Object.keys(g);if(K.length<2||K.length>=I.length)return NaN;
+let s=0;for(const i of I){const m=g[lab[i]];if(m.length<2)continue;let a=0,b=1e9;for(const q of K){let t=0;for(const j of g[q])t+=D[i*N+j];if(+q==lab[i])a=t/(m.length-1);else b=Math.min(b,t/g[q].length)}s+=(b-a)/Math.max(a,b)}return s/I.length};
+A.ari=(a,b)=>{const m={},r={},c={},n=a.length,C2=x=>x*(x-1)/2,sum=o=>Object.values(o).reduce((s,x)=>s+C2(x),0);for(let i=0;i<n;i++){const k=a[i]+'|'+b[i];m[k]=(m[k]||0)+1;r[a[i]]=(r[a[i]]||0)+1;c[b[i]]=(c[b[i]]||0)+1}
+const R=sum(r),Q=sum(c),E=R*Q/C2(n),M=(R+Q)/2;return M==E?1:(sum(m)-E)/(M-E)};
+// Follows hdbscan.validity.validity_index, including how it breaks ties in the spanning tree.
+A.dbcv=(D,N,lab,k)=>{if(k<2)return NaN;const G=Array.from({length:k},()=>[]);for(let i=0;i<N;i++)if(lab[i]>=0)G[lab[i]].push(i);
+const cd=new Float64Array(N),dsc=[],inn=[];for(const g of G){const n=g.length;for(const i of g){let s=0;for(const j of g)if(j!=i)s+=1/Math.max(D[i*N+j],1e-9)**2;cd[i]=n>1?(s/(n-1))**-.5:0}
+const mr=(i,j)=>Math.max(D[i*N+j],cd[i],cd[j]),inT=new Set([g[0]]),best={},E=[],deg={};for(const i of g.slice(1))best[i]=[mr(g[0],i),g[0]];
+while(inT.size<n){let b=-1,m=Infinity;for(const i in best)if(best[i][0]<m){m=best[i][0];b=+i}let a=best[b][1];if(E.length)for(const i of g)if(inT.has(i)&&Math.abs(mr(b,i)-m)<=1e-8+1e-5*m){a=i;break}E.push([b,a,m]);deg[b]=(deg[b]||0)+1;deg[a]=(deg[a]||0)+1;delete best[b];inT.add(b);for(const i in best){const d=mr(b,+i);if(d<best[i][0])best[i]=[d,b]}}
+let I=g.filter(i=>deg[i]>1);if(!I.length)I=[g[0]];const S=new Set(I),e=E.filter(e=>S.has(e[0])&&S.has(e[1]));dsc.push(Math.max(...(e.length?e:E).map(e=>e[2]),0));inn.push(I)}
+let v=0;for(let a=0;a<k;a++){let sep=Infinity;for(let b=0;b<k;b++)if(b!=a)for(const i of inn[a])for(const j of inn[b])sep=Math.min(sep,Math.max(D[i*N+j],cd[i],cd[j]));v+=G[a].length/N*(sep-dsc[a])/Math.max(sep,dsc[a])}return v};
+// Tibshirani and Walther (2005): per test cluster, the share of its point pairs that the training clusters also put together. The score is the minimum.
+A.halves=(N,seed)=>{const r=rng(seed*131+7),o=Array.from({length:N},(_,i)=>i);for(let i=N-1;i>0;i--){const j=r()*(i+1)|0;[o[i],o[j]]=[o[j],o[i]]}const h=N>>1;return[o.slice(0,h).sort((a,b)=>a-b),o.slice(h).sort((a,b)=>a-b)]};
+A.halfMs=m=>Math.max(2,Math.round((m+1)/2));
+A.predict=(X,D,N,m,ids,to,eps)=>to.map(i=>{let b=-1,d=Infinity;if(m.C)m.C.forEach((c,q)=>{const e=(X[i][0]-c[0])**2+(X[i][1]-c[1])**2;if(e<d){d=e;b=q}});else{ids.forEach((j,q)=>{if(m.core[q]&&D[i*N+j]<d){d=D[i*N+j];b=m.lab[q]}});if(d>eps)b=-1}return b});
+A.strength=(own,pred,k)=>{const per=[];for(let c=0;c<k;c++){const t={};let n=0,s=0;own.forEach((l,i)=>{if(l==c){n++;if(pred[i]>=0)t[pred[i]]=(t[pred[i]]||0)+1}});if(n<2)continue;for(const q in t)s+=t[q]*(t[q]-1);per.push([c,s/(n*(n-1)),n])}return{per,ps:per.length?Math.min(...per.map(p=>p[1])):NaN}};
+A.avgPS=(X,D,N,fit,k,B=10)=>{let s=0,n=0,q=0;for(let b=0;b<B;b++){const h=A.halves(N,1000+b),m=h.map((ids,i)=>fit(ids,b*2+i));for(const[a,t]of[[0,1],[1,0]]){const kk=m[t].C?k:m[t].k,v=A.strength(m[t].lab,A.predict(X,D,N,m[a],h[a],h[t],m[a].eps),kk).ps;q+=kk;if(isFinite(v)){s+=v;n++}}}return[n>=B?s/n:NaN,q/(2*B)]};
+// Random forest on two features: bootstrap rows, one random feature per split, balanced class weights. cls holds the labels, with -1 for noise.
+A.forest=(X,lab,seed,T=50)=>{const r=rng(seed*17+3),n=X.length,cls=[...new Set(lab)].sort((a,b)=>a-b),K=cls.length,y=Array.from(lab,l=>cls.indexOf(l)),sz=cls.map((_,c)=>y.filter(v=>v==c).length),w=sz.map(s=>n/(K*s)),trees=[],oob=Array.from({length:n},()=>new Float64Array(K));
+const gini=(c,t)=>{let s=0;for(let i=0;i<K;i++)s+=c[i]*c[i];return t-s/t};
+for(let b=0;b<T;b++){const inb=new Uint8Array(n),rows=[];for(let i=0;i<n;i++){const j=r()*n|0;inb[j]=1;rows.push(j)}const t={f:[],th:[],l:[],r:[],p:[]};
+const grow=I=>{const id=t.f.length,c=new Float64Array(K);let W=0;for(const i of I){c[y[i]]+=w[y[i]];W+=w[y[i]]}t.f.push(-1);t.th.push(0);t.l.push(0);t.r.push(0);t.p.push(Array.from(c,v=>v/W));if(I.length<4||c.some(v=>v>W-1e-9))return id;
+const f0=r()<.5?0:1;for(const f of[f0,1-f0]){const s=I.slice().sort((a,b)=>X[a][f]-X[b][f]),L=new Float64Array(K),R=c.slice();let wl=0,best=gini(c,W)-1e-9,at=-1;for(let q=0;q<s.length-1;q++){const g=y[s[q]];L[g]+=w[g];R[g]-=w[g];wl+=w[g];if(q<1||q>s.length-3||X[s[q]][f]==X[s[q+1]][f])continue;const v=gini(L,wl)+gini(R,W-wl);if(v<best){best=v;at=q}}
+if(at<0)continue;t.f[id]=f;t.th[id]=(X[s[at]][f]+X[s[at+1]][f])/2;const a=grow(s.slice(0,at+1)),z=grow(s.slice(at+1));t.l[id]=a;t.r[id]=z;break}return id};
+grow(rows);trees.push(t);for(let i=0;i<n;i++)if(!inb[i]){const p=t.p[A.leaf(t,X[i][0],X[i][1])];for(let k=0;k<K;k++)oob[i][k]+=p[k]}}
+return{trees,cls,K,oob:oob.map(o=>cls[o.indexOf(Math.max(...o))])}};
+A.leaf=(t,x,y)=>{let i=0;while(t.f[i]>=0)i=(t.f[i]?y:x)<=t.th[i]?t.l[i]:t.r[i];return i};
+A.prob=(F,c)=>(x,y)=>{let s=0;for(const t of F.trees)s+=t.p[A.leaf(t,x,y)][c];return s/F.trees.length};
+// Exact Shapley values for a function of two features, averaging the missing feature over the background rows.
+A.shap2=(f,X,base)=>(x,y)=>{let a=0,b=0;for(const p of X){a+=f(x,p[1]);b+=f(p[0],y)}a/=X.length;b/=X.length;const v=f(x,y);return[(a-base+v-b)/2,(b-base+v-a)/2,v]};
+A.kdist=(D,N,k)=>{const o=[];for(let i=0;i<N;i++)o.push(Array.from(D.subarray(i*N,i*N+N)).sort((a,b)=>a-b)[Math.min(k,N)-1]);return o.sort((a,b)=>a-b)};
+A.elbow=y=>{const n=y.length,a=y[0],b=y[n-1];let m=-1,q=0;y.forEach((v,i)=>{const d=i/(n-1)-(v-a)/(b-a);if(d>m){m=d;q=i}});return y[q]};
+}
+</script>
+<script>
+{
+const $=i=>document.getElementById(i),f2=x=>x.toFixed(2).replace('-','−'),W=10,H=6;
+const pr=document.body.appendChild(document.createElement('i'));pr.hidden=true;let cc={};
+const col=n=>cc[n]||(pr.style.color=`var(--${n})`,cc[n]=getComputedStyle(pr).color);
+const cn=c=>c<0?'grey':c<8?'c'+c:'mute',cname=c=>c<0?'Noise':'Cluster '+c;
+let S={ds:'moons',seed:1,eps:.5,ms:7,k:2,step:-1,view:'frozen',pts:null,sp:1,meth:'db',ex:null},M={},hist=[],playing=0,hov=-1,rm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+
+/* model */
+function data(){const d=A.make(S.ds,S.seed);M.X=d.X;M.y=d.y;M.N=d.X.length;M.D=A.dist(d.X)}
+function train(){const r=M.f=A.dbscan(M.D,M.N,S.eps,S.ms),ev=[];for(let i=0;i<M.N;i++)ev.push([0,i]);r.link.forEach(e=>ev.push([1,...e]));r.bord.forEach(e=>ev.push([2,...e]));r.out.forEach(i=>ev.push([3,i]));M.ev=ev;M.len=[M.N,r.link.length,r.bord.length,r.out.length];M.cores=r.link.map(e=>e[0]);M.reg={};M.x=null}
+const nearest=(p)=>{let b=-1,m=1e9;for(const i of M.cores){const d=Math.hypot(M.X[i][0]-p[0],M.X[i][1]-p[1]);if(d<m){m=d;b=i}}return[b,m]};
+const frozen=p=>{const[b,d]=nearest(p);return b>=0&&d<=S.eps?M.f.lab[b]:-1},knn=p=>{const[b]=nearest(p);return b<0?-1:M.f.lab[b]};
+function refit(){const X=M.X.concat(S.pts.map(p=>[p[0],p[1]])),n=X.length,D=A.dist(X),r=A.dbscan(D,n,S.eps,S.ms),own=Array.from({length:r.k},()=>[]);
+for(let c=0;c<M.f.k;c++){const t={};let b=-1;for(let i=0;i<M.N;i++)if(M.f.lab[i]==c&&r.lab[i]>=0){const l=r.lab[i];t[l]=(t[l]||0)+1;if(b<0||t[l]>t[b])b=l}if(b>=0)own[b].push(c)}
+let nw=M.f.k;r.col=own.map(o=>o.length?o[0]:nw++);r.txt=own.map((o,i)=>o.length>1?o.join(' + ')+' merged':o.length?'Cluster '+o[0]:'New cluster');r.woke=0;for(let i=0;i<M.N;i++)if(M.f.lab[i]<0&&r.lab[i]>=0)r.woke++;M.r=r}
+function starters(){const r=A.rng(S.seed+5),c=M.cores;S.pts=[];hist=[];if(!c.length)return;const p=M.X[c[c.length>>1]];let far=null,mid=null,fd=-1,md=9;
+for(let i=0;i<900;i++){const q=[.4+r()*9.2,.4+r()*5.2],d=nearest(q)[1];if(d>fd){fd=d;far=q}const e=Math.abs(d-S.eps*.85);if(e<md){md=e;mid=q}}S.pts=[[p[0]+.08,p[1]+.06,'A'],[...mid,'B'],[...far,'C']]}
+
+/* drawing */
+function cv(c,ratio){const w=c.clientWidth,h=Math.round(w*ratio),d=Math.min(devicePixelRatio||1,2);if(c.width!=Math.round(w*d)||c.height!=Math.round(h*d)){c.width=Math.round(w*d);c.height=Math.round(h*d);c.style.height=h+'px'}const g=c.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);return{g,w,h,s:w/W}}
+const px=(p,s)=>[p[0]*s,(H-p[1])*s];
+function mark(g,x,y,role,c,R){g.beginPath();if(role=='noise'){const q=R*.75;g.moveTo(x-q,y-q);g.lineTo(x+q,y+q);g.moveTo(x+q,y-q);g.lineTo(x-q,y+q);g.strokeStyle=c;g.lineWidth=1.6;g.stroke()}else if(role=='core'){g.arc(x,y,R,0,7);g.fillStyle=c;g.fill()}else{g.arc(x,y,R*.82,0,7);g.strokeStyle=c;g.lineWidth=1.8;g.stroke()}}
+function tag(g,x,y,t,s){g.font='600 '+Math.max(15,Math.min(22,s*.32))+'px "Space Grotesk",sans-serif';g.textAlign='center';g.textBaseline='middle';g.lineWidth=5;g.lineJoin='round';g.strokeStyle=col('plot');g.strokeText(t,x,y);g.fillStyle=col('ink');g.fillText(t,x,y)}
+function tags(g,s,lab,k,txt){for(let c=0;c<k;c++){let a=0,b=0,n=0;lab.forEach((l,i)=>{if(l==c&&i<M.N){a+=M.X[i][0];b+=M.X[i][1];n++}});if(!n)continue;a/=n;b/=n;let q=-1,m=1e9;lab.forEach((l,i)=>{if(l==c&&i<M.N){const d=Math.hypot(M.X[i][0]-a,M.X[i][1]-b);if(d<m){m=d;q=i}}});tag(g,...px(M.X[q],s),txt?txt(c):c,s)}}
+const rad=s=>Math.max(2.6,Math.min(5.5,s*.068));
+function halo(g,s,p,ns){const[x,y]=px(p,s);g.strokeStyle=col('hot');g.globalAlpha=.55;g.lineWidth=1;g.beginPath();for(const j of ns){g.moveTo(x,y);g.lineTo(...px(M.X[j],s))}g.stroke();g.globalAlpha=.1;g.beginPath();g.arc(x,y,S.eps*s,0,7);g.fillStyle=col('hot');g.fill();g.globalAlpha=1;g.lineWidth=2;g.stroke()}
+const nb=i=>{const o=[];for(let j=0;j<M.N;j++)if(j!=i&&M.D[i*M.N+j]<=S.eps)o.push(j);return o};
+
+function drawFit(){const{g,s}=cv($('cFit'),H/W),st=S.step,L=M.len,f=M.f,R=rad(s),lab=new Int32Array(M.N).fill(-9),out=new Set;
+for(let e=L[0];e<st;e++){const v=M.ev[e];if(v[0]==3)out.add(v[1]);else lab[v[1]]=v[2]}
+const cur=st>0&&st<M.ev.length?M.ev[st-1]:null,foc=hov>=0?hov:cur?cur[1]:-1;if(foc>=0)halo(g,s,M.X[foc],nb(foc));
+for(let i=0;i<M.N;i++){const[x,y]=px(M.X[i],s);if(out.has(i))mark(g,x,y,'noise',col('grey'),R);else if(lab[i]>=0)mark(g,x,y,f.core[i]?'core':'border',col(cn(lab[i])),R);else if(i<st)mark(g,x,y,f.core[i]?'core':'border',col(f.core[i]?'ink':'grey'),f.core[i]?R*.8:R);else{g.globalAlpha=.45;mark(g,x,y,'core',col('grey'),R*.6);g.globalAlpha=1}}
+if(foc>=0){const[x,y]=px(M.X[foc],s);g.beginPath();g.arc(x,y,R+3,0,7);g.strokeStyle=col('hot');g.lineWidth=2.5;g.stroke()}
+tags(g,s,lab,f.k)}
+
+const PH=['Count neighbours','Link core points','Attach border points','Label the rest noise'],UN=['core','clusters','border','noise'];
+function sideFit(){const L=M.len,f=M.f,st=S.step;let base=0;const vals=[0,0,0,0];for(let e=0;e<st;e++){const v=M.ev[e];if(v[0]==0)vals[0]+=f.core[v[1]]?1:0;else if(v[0]==1)vals[1]=Math.max(vals[1],v[2]+1);else vals[v[0]]++}
+[...$('phases').querySelectorAll('button')].forEach((b,p)=>{const d=Math.max(0,Math.min(L[p],st-base));b.querySelector('b').textContent=vals[p];b.querySelector('small').textContent=' '+(vals[p]==1&&p==1?'cluster':UN[p]);b.querySelector('i').style.setProperty('--p',(L[p]?d/L[p]*100:st>=base?100:0)+'%');base+=L[p]});
+$('step').max=M.ev.length;$('step').value=st;const v=st?M.ev[st-1]:null;let t;
+if(!v)t='Nothing has been processed. Press Play to count the neighbours of every point.';
+else if(st==M.ev.length)t=f.k?`Training is finished. The fitted model is just ${M.cores.length} labelled core points. There was no loss to minimise, and ${f.k==1?'the single cluster was':`the ${f.k} clusters were`} found, not requested.`:'Training is finished, but no point was dense enough to be core, so everything is noise. Raise eps or lower min_samples.';
+else if(v[0]==0){const c=f.cnt[v[1]];t=`Point ${v[1]} has ${c} point${c==1?'':'s'} within eps, counting itself. That is ${c>=S.ms?'at least':'fewer than'} ${S.ms}, so it is ${c>=S.ms?'a core point':'not core'}.`}
+else if(v[0]==1)t=v[3]<0?`Point ${v[1]} is a core point with no label yet, so it starts cluster ${v[2]}.`:`Core point ${v[1]} is within eps of core point ${v[3]}, so it joins cluster ${v[2]}. This is how clusters follow curved shapes.`;
+else if(v[0]==2)t=`Point ${v[1]} is not core, but it is within eps of core point ${v[3]}. It joins cluster ${v[2]} as a border point and cannot extend it.`;
+else t=`Point ${v[1]} is not core and has no core point within eps. It is noise, labelled −1.`;$('say').textContent=t}
+
+function region(w,h,rule){const key=[rule,w].join();return M.reg[key]||(M.reg[key]=M.cores.length?shade(w,h,rule=='knn'?knn:frozen):shade(w,h,()=>-1))}
+function shade(w,h,fn){const q=3,a=Math.ceil(w/q),b=Math.ceil(h/q),c=document.createElement('canvas');c.width=a;c.height=b;const g=c.getContext('2d'),im=g.createImageData(a,b),rgb={},s=w/W;
+for(let j=0;j<b;j++)for(let i=0;i<a;i++){const p=[(i+.5)*q/s,H-(j+.5)*q/s],l=fn(p);if(l<0)continue;const z=rgb[l]||(rgb[l]=col(cn(l)).match(/[\d.]+/g).map(Number)),o=(j*a+i)*4;im.data[o]=z[0];im.data[o+1]=z[1];im.data[o+2]=z[2];im.data[o+3]=60}
+g.putImageData(im,0,0);return c}
+function drawScore(){const{g,w,h,s}=cv($('cScore'),H/W),R=rad(s),v=S.view,r=M.r,f=M.f;
+if(v!='refit'){const z=region(w,h,v);g.drawImage(z,0,0,z.width*3,z.height*3)}
+const lab=v=='refit'?r.lab:f.lab,core=v=='refit'?r.core:f.core,cl=l=>l<0?-1:v=='refit'?r.col[l]:l;
+g.globalAlpha=.75;for(let i=0;i<M.N;i++)mark(g,...px(M.X[i],s),lab[i]<0?'noise':core[i]?'core':'border',col(cn(cl(lab[i]))),R*.85);g.globalAlpha=1;
+S.pts.forEach((p,i)=>{const l=v=='refit'?cl(r.lab[M.N+i]):v=='knn'?knn(p):frozen(p),[x,y]=px(p,s),q=R*(p[2]?2.1:1.4);if(p[2]&&v=='frozen'){const[b,d]=nearest(p);if(b>=0){g.setLineDash(d<=S.eps?[]:[4,4]);g.beginPath();g.moveTo(x,y);g.lineTo(...px(M.X[b],s));g.strokeStyle=col('hot');g.lineWidth=1.8;g.stroke();g.setLineDash([])}}
+g.beginPath();g.moveTo(x,y-q);g.lineTo(x+q,y);g.lineTo(x,y+q);g.lineTo(x-q,y);g.closePath();g.fillStyle=l<0?col('plot'):col(cn(l));g.fill();g.strokeStyle=col('ink');g.lineWidth=2;g.stroke();if(p[2]){const lf=x+q+20>w;tag(g,lf?x-q-10:x+q+10,Math.max(12,y-q*.6),p[2],s*.7)}});
+tags(g,s,lab,v=='refit'?r.k:f.k,v=='refit'?c=>r.txt[c].replace(/Cluster | merged/g,'').replace('New cluster','new'):null)}
+function sideScore(){const r=M.r,f=M.f,esc=l=>`<span class="sw" style="background:var(--${cn(l)})"></span>`+(l<0?'Noise':l),br=S.pts.map((p,i)=>[p,i]).filter(a=>!a[0][2]),nm=S.pts.map((p,i)=>[p,i]).filter(a=>a[0][2]).slice(-6);
+const rf=i=>{const l=r.lab[M.N+i];return l<0?esc(-1):`<span class="sw" style="background:var(--${cn(r.col[l])})"></span>`+r.txt[l].replace(/Cluster | merged/g,'')};
+const cnt=(fn)=>{const z=br.filter(a=>fn(a[0])<0).length;return`${z} noise`};
+$('tb').innerHTML=nm.map(([p,i])=>{const d=nearest(p)[1];return`<tr><td><b>${p[2]}</b></td><td>${d>99?'No core':f2(d)+(d<=S.eps?' ≤ eps':' > eps')}</td><td>${esc(frozen(p))}</td><td>${esc(knn(p))}</td><td>${rf(i)}</td></tr>`}).join('')+(br.length?`<tr><td><b>Bridge</b></td><td>${br.length} points</td><td>${cnt(frozen)}</td><td>${cnt(knn)}</td><td>${rf(br[br.length>>1][1])}</td></tr>`:'')||'<tr><td colspan="5">No new points. Click the plot to add one.</td></tr>';
+const T={frozen:'Find the nearest core point. If it is within eps, copy its label, otherwise call the point noise. Training results never change.',knn:'A nearest-neighbour classifier trained on the cluster labels. It has no idea of “too far”, so even outliers get a cluster.',refit:S.pts.length?`Training again on old and new data together gives ${r.k} cluster${r.k==1?'':'s'}, compared with ${f.k} before. ${r.woke?`${r.woke} training point${r.woke==1?'':'s'} stopped being noise. `:''}`+(r.txt.some(t=>/merged/.test(t))?'New data joined clusters that used to be separate, so old labels are no longer valid.':'Refitting can change old labels, so match cluster IDs between runs.'):'Add new points, then compare. With none, a refit gives the same clusters.'};
+$('sayS').textContent=T[S.view];[...$('views').children].forEach(b=>b.setAttribute('aria-pressed',b.dataset.v==S.view));$('undo').disabled=!hist.length;$('clear').disabled=!S.pts.length;$('bridge').disabled=f.k<2||br.length>0}
+function bridge(){const c=M.cores;let m=1e9,a,b;for(const i of c)for(const j of c)if(M.f.lab[i]<M.f.lab[j]&&M.D[i*M.N+j]<m){m=M.D[i*M.N+j];a=M.X[i];b=M.X[j]}const r=A.rng(S.seed),n=Math.min(60,Math.max(2,Math.ceil(m/(2*S.eps/(S.ms+2)))));for(let i=1;i<n;i++){const t=i/n;S.pts.push([a[0]+(b[0]-a[0])*t+(r()-.5)*.05,a[1]+(b[1]-a[1])*t+(r()-.5)*.05,''])}}
+
+function plain(id,lab,k,core){const{g,s}=cv($(id),H/W),R=rad(s);for(let i=0;i<M.N;i++)mark(g,...px(M.X[i],s),lab[i]<0?'noise':core&&!core[i]?'border':'core',col(cn(lab[i])),R);return{g,s}}
+function drawQ(){if(!M.km)return;const a=plain('cDb',M.f.lab,M.f.k,M.f.core);tags(a.g,a.s,M.f.lab,M.f.k);const b=plain('cKm',M.km.lab,S.k);for(const c of M.km.C){const[x,y]=px(c,b.s);b.g.beginPath();for(let q=0;q<2;q++){b.g.moveTo(x-8*(1-q),y-8*q);b.g.lineTo(x+8*(1-q),y+8*q)}b.g.strokeStyle=col('plot');b.g.lineWidth=7;b.g.stroke();b.g.strokeStyle=col('ink');b.g.lineWidth=3;b.g.stroke()}}
+function quality(){const{D,N,f,X,y}=M;M.km=A.kmeans(X,S.k,S.seed);const L=[Array.from(f.lab),M.km.lab],z=f.out.length,none=S.ds=='uniform',r=A.rng(77),st=[0,0],B=20;
+for(let b=0;b<B;b++){const ids=[];for(let i=0;i<N;i++)if(r()<.9)ids.push(i);st[0]+=A.ari(ids.map(i=>L[0][i]),Array.from(A.dbscan(D,N,S.eps,S.ms,ids).lab))/B;st[1]+=A.ari(ids.map(i=>L[1][i]),A.kmeans(X,S.k,b,ids,8).lab)/B}
+if(!f.k)st[0]=NaN;
+const s=L.map(l=>A.sil(D,N,l,1)),n=L.map(l=>A.sil(D,N,l,0)),v=[A.dbcv(D,N,f.lab,f.k),A.dbcv(D,N,M.km.lab,S.k)],t=none?[NaN,NaN]:L.map(l=>A.ari(l,y));M.q={s,n,v,t,st};
+$('nz').textContent=`${Math.round(z/N*100)}% noise`;
+const R=[['Silhouette, noise dropped','Rewards compact, round clusters. Dropping noise can flatter DBSCAN.',s],['Silhouette, noise kept as a cluster','What you get by passing the raw labels to scikit-learn. The −1 group is scattered, so it drags the score down.',n],['DBCV','Compares density inside clusters with density between them. Noise lowers the score.',v],['Stability','Average ARI with the full fit, over 20 refits on random 90% samples.',st],['ARI against the true groups',none?'Not available, because this data has no groups.':'Only possible here because the data is simulated. Noise counts as its own group.',t]];
+$('metrics').innerHTML=R.map(([a,b,x])=>`<div class="m"><p><strong>${a}</strong>${b}</p><div>${['DBSCAN','K-means'].map((m,i)=>{const q=x[i],ok=isFinite(q);return`<div class="b"><span>${m}</span><span class="t">${ok?`<i style="left:${q<0?50+q*50:50}%;width:${Math.abs(q)*50}%;background:var(--${i?'grey':'hot'})"></i>`:''}</span><span>${ok?f2(q):'n/a'}</span></div>`}).join('')}</div></div>`).join('');
+const nm=['DBSCAN','k-means'],p=a=>a[0]>=a[1]?0:1,d=a=>Math.abs(a[0]-a[1]);let q;
+if(none)q=`There are no groups in this data, yet k-means returns ${S.k} with a silhouette of ${f2(s[1])}, and DBSCAN returns ${f.k}. A score alone does not prove structure.`;
+else if(f.k<2)q=`DBSCAN found ${f.k?'only one cluster':'no clusters'}, so silhouette and DBCV are undefined for it.`;
+else if(d(t)<.03)q=`Both methods recover the true groups about equally well (ARI ${f2(t[0])} and ${f2(t[1])}).`;
+else{const w=p(t),fs=d(s)>=.01&&p(s)!=w,fv=p(v)!=w;q=`${w?'K-means':'DBSCAN'} is closer to the true groups. `+(fs&&!fv?`Silhouette prefers ${nm[1-w]}, while DBCV gets it right.`:fs&&fv?`Silhouette and DBCV both prefer ${nm[1-w]}.`:fv?`Silhouette does not mislead here, but DBCV prefers ${nm[1-w]}.`:d(s)<.01?`DBCV agrees, while silhouette cannot separate the two.`:'Silhouette and DBCV both agree.')}
+$('verdict').textContent=q;drawQ()}
+
+/* tuning charts */
+const CH={};
+function chart(id,ratio,xs,ys,o){const{g,w,h}=cv($(id),ratio),l=44,rr=14,t=26,b=38,x0=o.x[0],x1=o.x[1],y1=o.y,X=v=>l+(v-x0)/(x1-x0)*(w-l-rr),Y=v=>h-b-v/y1*(h-t-b);CH[id]={X,xs,ys,o,l,w,rr,inv:p=>x0+(p-l)/(w-l-rr)*(x1-x0),invY:p=>(h-b-p)/(h-t-b)*y1};
+g.font='13px Inter,sans-serif';g.fillStyle=col('mute');g.strokeStyle=col('line');g.lineWidth=1;g.textBaseline='middle';g.textAlign='right';for(const v of o.yt){g.beginPath();g.moveTo(l,Y(v));g.lineTo(w-rr,Y(v));g.stroke();g.fillText(o.yf?o.yf(v):v,l-7,Y(v))}
+g.textBaseline='top';g.textAlign='center';for(const v of o.xt)g.fillText(v,X(v),h-b+6);g.textAlign='right';g.fillText(o.xl,w-rr,h-17);g.textAlign='left';g.fillText(o.yl,6,6);
+if(o.th){g.setLineDash([5,4]);g.strokeStyle=col('mute');g.beginPath();g.moveTo(l,Y(o.th));g.lineTo(w-rr,Y(o.th));g.stroke();g.setLineDash([])}
+let pen=0;g.beginPath();xs.forEach((v,i)=>{if(!isFinite(ys[i]))return pen=0;const x=X(v),y=Y(Math.min(ys[i],y1));if(!pen++)g.moveTo(x,y);else{if(o.stepd)g.lineTo(x,Y(Math.min(ys[i-1],y1)));g.lineTo(x,y)}});g.strokeStyle=col('ink');g.lineWidth=2;g.lineJoin='round';g.stroke();if(o.pts)xs.forEach((v,i)=>{g.beginPath();g.arc(X(v),Y(ys[i]),4,0,7);g.fillStyle=col('ink');g.fill()});
+g.strokeStyle=col('hot');g.lineWidth=2;g.beginPath();if(o.hy!=null){g.moveTo(l,Y(o.hy));g.lineTo(w-rr,Y(o.hy))}else{g.moveTo(X(o.vx),t);g.lineTo(X(o.vx),h-b)}g.stroke();
+g.fillStyle=col('ink');g.font='600 13px Inter,sans-serif';g.textBaseline='bottom';if(o.hy!=null){g.textAlign='left';g.fillText('eps '+S.eps.toFixed(2),l+6,Y(o.hy)-4)}
+if(o.dot&&isFinite(o.dot[1])){g.beginPath();g.arc(X(o.dot[0]),Y(Math.min(o.dot[1],y1)),6,0,7);g.fillStyle=col('hot');g.fill();g.strokeStyle=col('plot');g.lineWidth=2;g.stroke()}}
+function sweep(){M.kd=A.kdist(M.D,M.N,S.ms);M.el=A.elbow(M.kd);M.sw=[];for(let e=.1;e<2.001;e+=.02){const r=A.dbscan(M.D,M.N,e,S.ms);M.sw.push([e,r.k,r.out.length/M.N])}}
+function drawT(){if(!M.kd)return;const n=M.N,c=M.kd.filter(v=>v<=S.eps).length,ym=Math.max(1,Math.ceil(Math.max(M.kd[n-1],S.eps)*2)/2),ts=[];for(let v=0;v<=ym+.01;v+=ym>2?1:.5)ts.push(v);
+chart('cKd',.72,M.kd.map((_,i)=>i+1),M.kd,{x:[1,n],y:ym,yt:ts,xt:[1,Math.round(n/2),n],xl:'Points, sorted',yl:'Distance',hy:S.eps,dot:c?[c,Math.min(S.eps,M.kd[c-1])]:null});
+const e=M.sw.map(a=>a[0]),k=M.sw.map(a=>a[1]),mk=Math.max(4,...k),q=mk>12?5:mk>5?2:1,kt=[];for(let v=0;v<=mk;v+=q)kt.push(v);const o={x:[.1,2],xt:[.5,1,1.5,2],xl:'eps',vx:S.eps,stepd:1};
+chart('cN',.33,e,k,{...o,y:mk,yt:kt,yl:'Clusters',dot:[S.eps,M.f.k]});chart('cZ',.33,e,M.sw.map(a=>a[2]),{...o,stepd:0,y:1,yt:[0,.5,1],yf:v=>v*100+'%',yl:'Noise share',dot:[S.eps,M.f.out.length/n]});
+$('kdT').textContent=`k = ${S.ms}, counting the point itself. Everything under the line is core: ${c} of ${n} points. The elbow is near ${f2(M.el)}.`;
+let a=M.sw.findIndex(r=>r[0]>=S.eps-.0101),lo=a<0?M.sw.length-1:a,hi=lo;const kk=M.f.k;while(lo>0&&M.sw[lo-1][1]==kk)lo--;while(hi<M.sw.length-1&&M.sw[hi+1][1]==kk)hi++;
+$('swT').textContent=hi-lo>1?`The current answer, ${kk} cluster${kk==1?'':'s'}, holds from eps ${M.sw[lo][0].toFixed(2)} to ${M.sw[hi][0].toFixed(2)}.`:`The current answer, ${kk} cluster${kk==1?'':'s'}, changes with a small nudge to eps. That is a warning sign.`}
+
+/* prediction strength */
+function splitFit(){const{X,D,N}=M,h=A.halves(N,S.sp),db=S.meth=='db',ms=A.halfMs(S.ms),m=h.map((ids,i)=>db?{...A.dbscan(D,N,S.eps,ms,ids),eps:S.eps}:{...A.kmeans(X,S.k,S.sp*2+i,ids),k:S.k}),pred=A.predict(X,D,N,m[0],h[0],h[1],S.eps),own=Array.from(m[1].lab),st=A.strength(own,pred,m[1].k);
+const used={};let nw=m[0].k;const co=[];for(const[c]of[...st.per].sort((a,b)=>b[2]-a[2])){const t={};let b=-1;own.forEach((l,i)=>{if(l==c&&pred[i]>=0){t[pred[i]]=(t[pred[i]]||0)+1;if(b<0||t[pred[i]]>t[b])b=pred[i]}});co[c]=b>=0&&!used[b]?b:nw++;used[co[c]]=1}for(let c=0;c<m[1].k;c++)if(co[c]==null)co[c]=nw++;
+M.sp={h,m,pred,own,st,co,db,ari:A.ari(own,pred)}}
+function drawS(){const z=M.sp;if(!z)return;const{h,m}=z,A0=[];if(z.db)h[0].forEach((i,q)=>{if(m[0].core[q])A0.push([M.X[i],m[0].lab[q]])});else m[0].C.forEach((c,q)=>A0.push([c,q]));
+const fn=p=>{let b=-1,d=1e9;for(const[c,l]of A0){const e=(c[0]-p[0])**2+(c[1]-p[1])**2;if(e<d){d=e;b=l}}return z.db&&d>S.eps*S.eps?-1:b};
+[['cA',0,Array.from(m[0].lab),c=>c,'A',m[0].k],['cB',1,z.own,c=>c<0?-1:z.co[c],'B',m[1].k],['cP',1,z.pred,c=>c,'A',m[0].k]].forEach(([id,s0,lab,cl,pre,k])=>{const{g,w,h:hh,s}=cv($(id),H/W),R=rad(s),full=new Int32Array(M.N).fill(-9);if(id!='cB'){const r=shade(w,hh,fn);g.drawImage(r,0,0,r.width*3,r.height*3)}
+h[s0].forEach((i,q)=>{full[i]=lab[q];const f=m[s0];mark(g,...px(M.X[i],s),lab[q]<0?'noise':id!='cP'&&z.db&&!f.core[q]?'border':'core',col(cn(cl(lab[q]))),R)});if(k<9)tags(g,s,full,k,c=>pre+c)})}
+function sideS(){const z=M.sp,{st,m,db}=z,v=st.ps,pl=(n,w)=>`${n} ${w}${n==1?'':'s'}`,out=l=>l.filter(x=>x<0).length;$('mD').setAttribute('aria-pressed',db);$('mK').setAttribute('aria-pressed',!db);
+$('pA').textContent=`${pl(m[0].k,'cluster')} from ${z.h[0].length} points. The shading is the rule A passes on.`;$('pB').textContent=`${pl(m[1].k,'cluster')} from the other ${z.h[1].length} points. B never sees A.`;$('pP').textContent=db?`Nearest core point of A within eps. ${out(z.pred)} of B's points fall outside.`:"Nearest centroid of A, whatever the distance.";
+$('big').textContent=isFinite(v)?f2(v):'n/a';$('bigT').textContent=!isFinite(v)?'Half B has no clusters to test.':(m[1].k==1?'With one cluster in B there is no grouping to get wrong, so a high value says little.':v>=.8?'Above 0.8, so the grouping carries over to the other half.':'Below 0.8, so at least one of these groups depends on which rows were sampled.'+(db?' Each half is sparser than the full data, so a slightly larger eps may help.':''))+` ARI between the two labellings of B: ${f2(z.ari)}.`;
+const P=[...st.per].sort((a,b)=>a[1]-b[1]),lo=P.slice(0,6);$('pcs').innerHTML=lo.map(([c,p,n],i)=>`<div class="b"><span${i?'':' class="low"'}><span class="sw" style="background:var(--${cn(z.co[c])})"></span>B${c}, ${n}</span><span class="t"><i style="left:0;width:${p*100}%;background:var(--${i?'grey':'hot'})"></i></span><span>${f2(p)}</span></div>`).join('')+`<p class="note" style="margin-top:8px">${lo.length?'Each label shows the cluster and its number of points.':'Nothing to show.'}${P.length>6?` Showing the lowest 6 of ${P.length}.`:''}</p>`}
+function curves(){const{X,D,N}=M,a=S.ds+S.seed,b=a+'|'+S.ms;if(M.ka!=a){M.ka=a;M.sk=[];for(let k=1;k<9;k++)M.sk.push([k,...A.avgPS(X,D,N,(ids,s)=>A.kmeans(X,k,s,ids,6),k)])}
+if(M.kb!=b){M.kb=b;M.se=[];const ms=A.halfMs(S.ms);for(let e=.1;e<2.001;e+=.05)M.se.push([e,...A.avgPS(X,D,N,ids=>({...A.dbscan(D,N,e,ms,ids),eps:e}))])}}
+function drawC(){if(!M.sk||!M.se)return;const o={y:1,yt:[0,.5,1],th:.8,yl:'Prediction strength'},at=M.se.reduce((a,r)=>Math.abs(r[0]-S.eps)<Math.abs(a[0]-S.eps)?r:a);
+chart('cSk',.5,M.sk.map(r=>r[0]),M.sk.map(r=>r[1]),{...o,x:[.7,8.3],xt:[1,2,3,4,5,6,7,8],xl:'k',vx:S.k,pts:1,dot:[S.k,M.sk[S.k-1][1]]});
+chart('cSe',.5,M.se.map(r=>r[0]),M.se.map(r=>r[1]),{...o,x:[.1,2],xt:[.5,1,1.5,2],xl:'eps',vx:S.eps,dot:[S.eps,at[1]]});
+const bk=M.sk.filter(r=>r[1]>=.8).pop()[0];$('skT').textContent=bk==1?'Only k = 1 passes, so the test finds no k-means grouping that repeats. One cluster always scores 1.':`The largest k that passes is ${bk}. ${S.ds=='uniform'||S.ds=='moons'||S.ds=='rings'?'Repeating well does not make it right: check it against the true groups above.':'One cluster always scores 1.'}`;
+const ok=M.se.filter(r=>r[1]>=.8&&r[2]>=2);$('seT').textContent=(ok.length?`With two or more clusters on average, the best eps is ${ok.reduce((a,r)=>r[1]>a[1]?r:a)[0].toFixed(2)}, and values pass between ${ok[0][0].toFixed(2)} and ${ok[ok.length-1][0].toFixed(2)}.`:'No eps passes while giving two or more clusters on average.')+' High scores on the far right usually mean everything has merged into one cluster.'}
+function split(){splitFit();drawS();sideS();curves();drawC()}
+
+/* SHAP */
+const sg=v=>(v<0?'−':'+')+Math.abs(v).toFixed(2),gname=c=>c<0?'noise':'cluster '+c;
+function forest(){M.F=A.forest(M.X,M.f.lab,S.seed);if(!S.ex){const own=M.f.lab.reduce((a,l,i)=>(l==0&&a.push(i),a),[]),bd=own.filter(i=>!M.f.core[i]),c=bd.length?bd:own,i=c.length?c.reduce((a,b)=>M.X[b][0]<M.X[a][0]?b:a):0;S.ex={p:M.X[i].slice(),c:M.f.lab[i]}}}
+function attrib(){const F=M.F,X=M.X;if(!F.cls.includes(S.ex.c)){const c=frozen(S.ex.p);S.ex.c=F.cls.includes(c)?c:F.cls[F.K-1]}const f=A.prob(F,F.cls.indexOf(S.ex.c));let b=0;for(const p of X)b+=f(p[0],p[1]);b/=X.length;const sh=A.shap2(f,X,b);M.x={f,b,sh,c:S.ex.c,all:X.map(p=>sh(p[0],p[1]))}}
+function drawX(){if(!M.x)return;const{g,w,h,s}=cv($('cX'),H/W),R=rad(s),q=5,a=Math.ceil(w/q),b=Math.ceil(h/q),c=document.createElement('canvas');c.width=a;c.height=b;const cg=c.getContext('2d'),im=cg.createImageData(a,b),z=col(cn(M.x.c)).match(/[\d.]+/g).map(Number);
+for(let j=0;j<b;j++)for(let i=0;i<a;i++){const o=(j*a+i)*4;im.data[o]=z[0];im.data[o+1]=z[1];im.data[o+2]=z[2];im.data[o+3]=120*M.x.f((i+.5)*q/s,H-(j+.5)*q/s)}cg.putImageData(im,0,0);g.drawImage(c,0,0,a*q,b*q);
+for(let i=0;i<M.N;i++){const l=M.f.lab[i];g.globalAlpha=l==M.x.c?1:.55;mark(g,...px(M.X[i],s),l<0?'noise':M.f.core[i]?'core':'border',col(cn(l)),R*.9)}g.globalAlpha=1;
+const p=S.ex.p,[x,y]=px(p,s),[n]=nearest(p);if(n>=0){const[u,v]=px(M.X[n],s);g.beginPath();g.moveTo(x,y);g.lineTo(u,y);g.lineTo(u,v);g.strokeStyle=col('hot');g.lineWidth=2.5;g.stroke()}
+tags(g,s,M.f.lab,M.f.k);const k=R*2.1;g.beginPath();g.moveTo(x,y-k);g.lineTo(x+k,y);g.lineTo(x,y+k);g.lineTo(x-k,y);g.closePath();g.fillStyle=col('hot');g.fill();g.strokeStyle=col('ink');g.lineWidth=2;g.stroke()}
+function sideX(){const X=M.x,p=S.ex.p,[a,b,v]=X.sh(...p),nm=gname(X.c);$('xc').innerHTML=M.F.cls.map(c=>`<option value="${c}">${cname(c)}</option>`).join('');$('xc').value=X.c;$('xN').disabled=!M.f.out.length;
+$('sayX').textContent=M.F.K<2?'Every point has the same label, so there is nothing for a classifier to learn.':`The forest gives this position a ${f2(v)} probability of ${nm}, against an average of ${f2(X.b)}. ${Math.abs(a-b)<.03?'Both features contribute about equally':(Math.abs(a)>Math.abs(b)?'Horizontal':'Vertical')+' position matters most'}.`;
+const bar=(l,f,t,c,z)=>`<div class="b"><span>${l}</span><span class="t"><i style="left:${Math.max(0,Math.min(f,t))*100}%;width:${Math.max(.6,Math.abs(t-f)*100)}%;background:var(--${c})"></i></span><span>${z}</span></div>`,e=X.b;
+$('wf').innerHTML=bar('Average',0,e,'line',f2(e))+bar('Horizontal, x = '+f2(p[0]),e,e+a,a<0?'grey':'hot',sg(a))+bar('Vertical, y = '+f2(p[1]),e+a,e+a+b,b<0?'grey':'hot',sg(b))+bar('This position',0,v,'ink',f2(v));
+const[n,d]=nearest(p);$('dN').hidden=$('dst').hidden=n<0||d<1e-6;if(n<0){$('dT').textContent='There are no core points, so everything is noise.';$('dst').innerHTML='';return}
+const dx=(p[0]-M.X[n][0])**2,dy=(p[1]-M.X[n][1])**2,t=dx+dy,sx=t?dx/t:0;$('dT').textContent=t<1e-12?'This position is itself a core point, so it cannot be noise.':`The nearest core point is ${f2(d)} away and eps is ${f2(S.eps)}, so it ${d<=S.eps?'belongs to cluster '+M.f.lab[n]:'is noise'}.`;
+$('dst').innerHTML=t<1e-12?'':[['x','Horizontal',sx],['y','Vertical',1-sx]].map(([k,l,q])=>q<.005?'':`<span class="${k}" style="width:${q*100}%">${q>.3?l+' ':''}${q>.1?Math.round(q*100)+'%':''}</span>`).join('')}
+function drawB(){if(!M.x)return;const{g,w,h}=cv($('cBe'),w0()<480?.72:.5),l=16,rr=16,b=40,all=M.x.all,mx=Math.max(.05,...all.map(a=>Math.max(Math.abs(a[0]),Math.abs(a[1]))))*1.06,XX=v=>l+(v+mx)/(2*mx)*(w-l-rr),rh=(h-b)/2,c0=col('s0').match(/[\d.]+/g).map(Number),c1=col('s1').match(/[\d.]+/g).map(Number),D=M.bd=[];
+const st=mx>.5?.5:mx>.2?.2:mx>.1?.1:.05;g.font='13px Inter,sans-serif';g.textBaseline='top';g.textAlign='center';for(let v=-Math.floor(mx/st)*st;v<=mx+1e-9;v+=st){g.beginPath();g.moveTo(XX(v),4);g.lineTo(XX(v),h-b);g.strokeStyle=col(Math.abs(v)<1e-9?'ink':'line');g.lineWidth=1;g.stroke();g.fillStyle=col('mute');g.fillText(Math.abs(v)<1e-9?'0':sg(v).replace(/0$/,''),XX(v),h-b+6)}
+g.textAlign='left';g.fillText('Lowers the probability',l,h-17);g.textAlign='right';g.fillText('Raises it',w-rr,h-17);
+for(const f of[0,1]){const mid=rh*f+rh/2+10,vs=M.X.map(p=>p[f]),lo=Math.min(...vs),hi=Math.max(...vs),bins={};g.textAlign='left';g.fillStyle=col('ink');g.font='600 14px Inter,sans-serif';const m=all.reduce((s,a)=>s+Math.abs(a[f]),0)/all.length;
+const Q=all.map((a,i)=>[XX(a[f]),i]).sort((a,b)=>a[0]-b[0]);for(const[x,i]of Q){const k=Math.round(x/6),n=bins[k]=(bins[k]||0)+1;D.push([x,(n>>1)*(n%2?1:-1),i,f,mid])}const ext=Math.max(...Object.values(bins))/2,gap=Math.min(4.5,(rh/2-20)/ext);for(const d of D)if(d[3]==f){d[1]=mid+d[1]*gap;const u=(M.X[d[2]][f]-lo)/(hi-lo);g.beginPath();g.arc(d[0],d[1],3.2,0,7);g.fillStyle=`rgb(${c0.map((v,i)=>v+(c1[i]-v)*u|0).slice(0,3)})`;g.fill()}
+const t=`${f?'Vertical':'Horizontal'}, mean size ${m.toFixed(2)}`;g.lineWidth=5;g.strokeStyle=col('plot2');g.strokeText(t,l,rh*f+6);g.fillStyle=col('ink');g.fillText(t,l,rh*f+6)}
+const mem=all.filter((_,i)=>M.f.lab[i]==M.x.c),up=k=>Math.round(mem.filter(a=>a[k]>0).length/mem.length*100);$('beT').textContent=`Among ${M.x.c<0?'noise points':'the points in '+gname(M.x.c)}, horizontal position raises the probability for ${up(0)}% and vertical position for ${up(1)}%.`+(Math.min(up(0),up(1))<85?' For the rest it counts against membership, so one average per feature would hide that.':'')}
+const w0=()=>$('cBe').clientWidth;
+function sideF(){const F=M.F,L=M.f.lab,T=F.cls.map(c=>{let n=0,k=0;for(let i=0;i<M.N;i++)if(L[i]==c){n++;if(F.oob[i]==c)k++}return[c,k/n,n]}),nz=T.find(t=>t[0]<0),cl=T.filter(t=>t[0]>=0),av=cl.length?cl.reduce((s,t)=>s+t[1]*t[2],0)/cl.reduce((s,t)=>s+t[2],0):NaN;
+$('fiT').textContent='Share of points each group gets back, using only trees that did not see the point. '+(!cl.length?'':av<.8?'The copy is poor, so do not trust the SHAP values.':nz&&nz[1]<.8?'Clusters copy well, but noise does not. Use the distance split for noise.':'The copy is good enough to interpret.');
+const s=T.slice().sort((a,b)=>a[1]-b[1]).slice(0,8);$('fi').innerHTML=s.map(([c,v,n])=>`<div class="b"><span><span class="sw" style="background:var(--${cn(c)})"></span>${cname(c)}, ${n}</span><span class="t"><i style="left:0;width:${v*100}%;background:var(--ink)"></i></span><span>${Math.round(v*100)}%</span></div>`).join('')+(T.length>8?`<p class="note">Showing the lowest 8 of ${T.length} groups.</p>`:'')}
+function pickX(p,c){S.ex.p=p.slice(0,2);if(c!=null&&c!=S.ex.c){S.ex.c=c;attrib();drawB()}drawX();sideX()}
+function explain(){forest();attrib();drawX();sideX();drawB();sideF()}
+
+/* orchestration */
+let tm=0,raf=0;
+function labels(){$('eps').value=S.eps;$('epsO').textContent=S.eps.toFixed(2);$('ms').value=S.ms;$('msO').textContent=S.ms;$('k').value=S.k;$('kO').textContent=S.k;$('ds').value=S.ds;$('hint').textContent=A.sets[S.ds].hint}
+function light(){refit();drawFit();sideFit();drawScore();sideScore()}
+let th=0,tx=0;function heavy(){quality();drawT();clearTimeout(th);th=setTimeout(split,120);clearTimeout(tx);tx=setTimeout(explain,240)}
+function all(what){cancelAnimationFrame(raf);raf=requestAnimationFrame(()=>{if(what=='data'){data();S.ex=null}train();if(what=='data'||!S.pts)starters();if(what||S.step<0||S.step>M.ev.length)S.step=M.ev.length;labels();if(what!='eps')sweep();light();clearTimeout(tm);tm=setTimeout(heavy,60)})}
+function redraw(){cc={};M.reg={};if(!M.r)return;drawFit();drawScore();drawQ();drawT();drawS();drawC();drawX();drawB()}
+function stop(){playing=0;$('play').textContent='Play'}
+let last=0,acc=0;function tick(t){if(!playing)return;const dt=Math.min(60,t-last);last=t;const v=S.step<M.len[0]?.05:.03;acc+=dt*v;const n=acc|0;if(n){acc-=n;S.step=Math.min(M.ev.length,S.step+n);drawFit();sideFit();if(S.step==M.ev.length)return stop()}requestAnimationFrame(tick)}
+
+$('ds').innerHTML=Object.entries(A.sets).map(([k,v])=>`<option value="${k}">${v.name}</option>`).join('');
+$('phases').innerHTML=PH.map(p=>`<li><button><span>${p}</span><span><b></b><small></small></span><i></i></button></li>`).join('');
+$('views').innerHTML=[['frozen','Frozen clusters'],['knn','1-NN classifier'],['refit','Refit']].map(([v,t])=>`<button data-v="${v}">${t}</button>`).join('');
+const pick=d=>{const q=A.sets[d];S.ds=d;S.eps=q.eps;S.ms=q.ms;S.k=q.k};
+$('ds').onchange=e=>{stop();pick(e.target.value);all('data')};
+$('eps').oninput=e=>{stop();S.eps=+e.target.value;all('eps')};$('ms').oninput=e=>{stop();S.ms=+e.target.value;all('ms')};
+$('seed').onclick=()=>{stop();S.seed++;all('data')};$('reset').onclick=()=>{stop();S.seed=1;pick(S.ds);all('data')};
+$('k').oninput=e=>{setK(+e.target.value)};
+const setK=k=>{S.k=k;labels();quality();clearTimeout(th);th=setTimeout(split,60)};
+$('mD').onclick=()=>{S.meth='db';split()};$('mK').onclick=()=>{S.meth='km';split()};$('resplit').onclick=()=>{S.sp++;split()};
+const go=n=>{S.step=Math.max(0,Math.min(M.ev.length,n));drawFit();sideFit()};
+$('step').oninput=e=>{stop();go(+e.target.value)};$('next').onclick=()=>{stop();go(S.step+1)};$('back').onclick=()=>{stop();go(S.step-1)};$('end').onclick=()=>{stop();go(1e9)};
+$('play').onclick=()=>{if(playing)return stop();if(S.step>=M.ev.length)S.step=0;playing=1;hov=-1;$('play').textContent='Pause';last=performance.now();acc=0;requestAnimationFrame(tick)};
+[...$('phases').querySelectorAll('button')].forEach((b,p)=>b.onclick=()=>{stop();go(M.len.slice(0,p+1).reduce((a,x)=>a+x,0))});
+[...$('views').children].forEach(b=>b.onclick=()=>{S.view=b.dataset.v;drawScore();sideScore()});
+const chg=fn=>{hist.push(S.pts.slice());fn();refit();drawScore();sideScore()};
+const letter=()=>{const n=S.pts.filter(p=>p[2]).length;return n<26?String.fromCharCode(65+n):'P'+(n+1)};
+const at=(e,c)=>{const r=c.getBoundingClientRect(),s=r.width/W;return[(e.clientX-r.left)/s,H-(e.clientY-r.top)/s]};
+$('cScore').onclick=e=>{if(S.pts.length<120)chg(()=>S.pts.push([...at(e,$('cScore')),letter()]))};
+$('addR').onclick=()=>{if(S.pts.length<120)chg(()=>S.pts.push([.4+Math.random()*9.2,.4+Math.random()*5.2,letter()]))};
+$('bridge').onclick=()=>{S.view='refit';chg(bridge)};$('undo').onclick=()=>{S.pts=hist.pop();refit();drawScore();sideScore()};$('clear').onclick=()=>chg(()=>S.pts=[]);
+const setE=v=>{stop();S.eps=Math.round(Math.max(.1,Math.min(2,v))*100)/100;all('eps')};
+$('elbow').onclick=()=>setE(M.el);$('cKd').onclick=e=>setE(CH.cKd.invY(e.clientY-$('cKd').getBoundingClientRect().top));
+$('cSk').onclick=e=>{S.meth='km';setK(Math.max(2,Math.min(8,Math.round(CH.cSk.inv(e.clientX-$('cSk').getBoundingClientRect().left)))))};
+for(const i of['cN','cZ','cSe'])$(i).onclick=e=>setE(CH[i].inv(e.clientX-$(i).getBoundingClientRect().left));
+const tip=$('tip'),show=(e,t)=>{if(!t)return tip.style.display='none';tip.textContent=t;tip.style.display='block';const r=tip.getBoundingClientRect();tip.style.left=Math.max(8,Math.min(innerWidth-r.width-8,e.clientX+14))+'px';tip.style.top=(e.clientY-r.height-12<4?e.clientY+16:e.clientY-r.height-12)+'px'};
+const hit=(e,c)=>{const p=at(e,c),s=c.clientWidth/W;let b=-1,m=16/s;M.X.forEach((x,i)=>{const d=Math.hypot(x[0]-p[0],x[1]-p[1]);if(d<m){m=d;b=i}});return b};
+const role=i=>M.f.core[i]?'core':M.f.lab[i]<0?'noise':'border';
+function fh(e){if(playing)return;const i=hit(e,$('cFit'));show(e,i<0?'':`Point ${i}: ${M.f.cnt[i]} within eps. ${role(i)=='noise'?'Ends as noise.':`Ends as ${role(i)}, cluster ${M.f.lab[i]}.`}`);if(i!=hov){hov=i;drawFit()}}
+$('cFit').onpointermove=fh;$('cFit').onpointerdown=fh;$('cFit').onpointerleave=()=>{hov=-1;show();drawFit()};
+$('cDb').onpointermove=e=>{const i=hit(e,$('cDb'));show(e,i<0?'':`Point ${i}: ${cname(M.f.lab[i])}`)};$('cKm').onpointermove=e=>{const i=hit(e,$('cKm'));show(e,i<0?'':`Point ${i}: k-means group ${M.km.lab[i]}`)};
+const near=(id,fn)=>$(id).onpointermove=e=>{const c=CH[id];if(!c)return;const v=c.inv(e.clientX-$(id).getBoundingClientRect().left);let b=0;c.xs.forEach((x,i)=>{if(Math.abs(x-v)<Math.abs(c.xs[b]-v))b=i});show(e,fn(b))};
+near('cKd',b=>`Point ranked ${b+1}: becomes core at eps ${M.kd[b].toFixed(2)}`);for(const i of['cN','cZ'])near(i,b=>`eps ${M.sw[b][0].toFixed(2)}: ${M.sw[b][1]} cluster${M.sw[b][1]==1?'':'s'}, ${Math.round(M.sw[b][2]*100)}% noise`);
+$('xc').onchange=e=>{S.ex.c=+e.target.value;attrib();drawX();sideX();drawB()};
+$('cX').onclick=e=>{if(!M.x)return;const i=hit(e,$('cX'));i<0?pickX(at(e,$('cX'))):pickX(M.X[i],M.f.lab[i])};
+$('cX').onpointermove=e=>{if(!M.x)return;const p=at(e,$('cX'));show(e,`${f2(M.x.f(...p))} probability of ${gname(M.x.c)}`)};
+let ni=-1;$('xN').onclick=()=>{const o=M.f.out;ni=(ni+1)%o.length;pickX(M.X[o[ni]],-1)};
+const dot=e=>{const r=$('cBe').getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;let b=null,m=12;for(const d of M.bd||[]){const q=Math.hypot(d[0]-x,d[1]-y);if(q<m){m=q;b=d}}return b};
+$('cBe').onpointermove=e=>{const d=dot(e);show(e,d&&`Point ${d[2]}, ${gname(M.f.lab[d[2]])}: ${d[3]?'y':'x'} = ${f2(M.X[d[2]][d[3]])}, SHAP ${sg(M.x.all[d[2]][d[3]])}`)};$('cBe').onclick=e=>{const d=dot(e);if(d)pickX(M.X[d[2]])};
+near('cSk',b=>`k = ${b+1}: average strength ${f2(M.sk[b][1])}`);near('cSe',b=>`eps ${M.se[b][0].toFixed(2)}: ${isFinite(M.se[b][1])?'average strength '+f2(M.se[b][1]):'no score'}, ${M.se[b][2].toFixed(1)} clusters per half`);
+for(const i of['cDb','cKm','cKd','cN','cZ','cSk','cSe','cX','cBe'])$(i).onpointerleave=()=>show();
+addEventListener('scroll',()=>show(),{passive:true});
+function start(d){if(d&&A.sets[d.ds])S={...S,...d};data();train();if(!S.pts)starters();if(S.step<0)S.step=M.len[0]+Math.round(M.len[1]*.72);labels();sweep();light();heavy();
+let ws={};const ro=new ResizeObserver(es=>{let c=0;for(const e of es){const w=Math.round(e.contentRect.width);if(ws[e.target.id]!=w){ws[e.target.id]=w;c=1}}if(c)redraw()});document.querySelectorAll('canvas').forEach(c=>ro.observe(c));
+const mo=new MutationObserver(redraw);mo.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});matchMedia('(prefers-color-scheme:dark)').addEventListener('change',redraw);document.fonts?.ready.then(redraw)}
+const hot=window.claude?.hot;hot?.snapshot?.(()=>S);if(hot?.ready)hot.ready(start);else start(hot?.data);
+}
+</script>
+</body>
+</html>
